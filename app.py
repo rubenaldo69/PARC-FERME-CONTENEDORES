@@ -4,22 +4,37 @@ import sqlite3
 from functools import wraps
 from pathlib import Path
 
-DB_HOST = os.getenv("DB_HOST", "")
-DB_PORT = int(os.getenv("DB_PORT", "3306"))
-DB_NAME = os.getenv("DB_NAME", "parc_ferme")
-DB_USER = os.getenv("DB_USER", "parc_user")
-DB_PASSWORD = os.getenv("DB_PASSWORD", "parc_password")
-
 from flask import (
     Flask, abort, flash, g, redirect, render_template, request, session, url_for,
 )
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
+def resolver_ruta_bd(instance_path: str) -> Path:
+    """Obtiene la configuración de BD desde variables de entorno con respaldo local."""
+    db_host = os.environ.get("DB_HOST", "").strip()
+    db_name = os.environ.get("DB_NAME", "parc_ferme.sqlite3").strip()
+    # Parámetros requeridos por la práctica (disponibles si se migra o valida entorno)
+    _db_user = os.environ.get("DB_USER", "parc_ferme_user").strip()
+    _db_password = os.environ.get("DB_PASSWORD", "").strip()
+
+    if not db_name:
+        nombre_archivo = "parc_ferme.sqlite3"
+    elif db_name.endswith((".sqlite3", ".db", ".sqlite")):
+        nombre_archivo = db_name
+    else:
+        nombre_archivo = f"{db_name}.sqlite3"
+
+    # Si DB_HOST es una ruta absoluta (ej. /app/instance en contenedor), se usa como directorio;
+    # en caso contrario (local o nombre de servicio), se usa instance_path.
+    base_dir = Path(db_host) if db_host and Path(db_host).is_absolute() else Path(instance_path)
+    return base_dir / nombre_archivo
+
+
 app = Flask(__name__, instance_relative_config=True)
 app.config.update(
     SECRET_KEY=os.environ.get("PARC_FERME_SECRET") or secrets.token_hex(32),
-    DATABASE=Path(app.instance_path) / "parc_ferme.sqlite3",
+    DATABASE=resolver_ruta_bd(app.instance_path),
     MAX_CONTENT_LENGTH=64 * 1024,
     SESSION_COOKIE_SAMESITE="Lax",
 )
@@ -27,9 +42,25 @@ app.config.update(
 CATEGORIAS = ("Grandes Premios", "Pilotos", "Escuderías", "Reglamento")
 
 
+def asegurar_bd_inicializada():
+    """Crea la carpeta y las tablas desde schema.sql si aún no existen."""
+    ruta_bd = Path(app.config["DATABASE"])
+    ruta_bd.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(ruta_bd) as conexion:
+        conexion.row_factory = sqlite3.Row
+        conexion.execute("PRAGMA foreign_keys = ON")
+        existe = conexion.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='usuarios'"
+        ).fetchone()
+        if existe is None:
+            with app.open_resource("schema.sql") as esquema:
+                conexion.executescript(esquema.read().decode("utf-8"))
+
+
 # SQLite reutiliza la misma conexión durante una petición.
 def obtener_bd():
     if "bd" not in g:
+        Path(app.config["DATABASE"]).parent.mkdir(parents=True, exist_ok=True)
         g.bd = sqlite3.connect(app.config["DATABASE"])
         g.bd.row_factory = sqlite3.Row
         g.bd.execute("PRAGMA foreign_keys = ON")
@@ -325,3 +356,10 @@ def error_peticion(error):
         413: "El formulario supera el tamaño permitido.",
     }
     return render_template("error.html", codigo=error.code, mensaje=mensajes[error.code]), error.code
+
+
+asegurar_bd_inicializada()
+
+if __name__ == "__main__":
+    puerto = int(os.environ.get("PORT", "5000"))
+    app.run(host="0.0.0.0", port=puerto)
