@@ -4,6 +4,12 @@ import sqlite3
 from functools import wraps
 from pathlib import Path
 
+DB_HOST = os.getenv("DB_HOST", "")
+DB_PORT = int(os.getenv("DB_PORT", "3306"))
+DB_NAME = os.getenv("DB_NAME", "parc_ferme")
+DB_USER = os.getenv("DB_USER", "parc_user")
+DB_PASSWORD = os.getenv("DB_PASSWORD", "parc_password")
+
 from flask import (
     Flask, abort, flash, g, redirect, render_template, request, session, url_for,
 )
